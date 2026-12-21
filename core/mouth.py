@@ -17,8 +17,8 @@ except ImportError:
   except ImportError:
     from piper import PiperVoice
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-VOICE_MODEL = os.path.join(BASE_DIR, "en_GB-cori-medium.onnx")
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VOICE_MODEL = os.path.join(ROOT_DIR, "assets", "voice", "en_GB-cori-medium.onnx")
 
 voice = PiperVoice.load(VOICE_MODEL)
 
@@ -34,8 +34,8 @@ def synthesize(text):
   return buffer.getvalue()
 
 
-def analyze_lip_sync(wav_data, step_ms=45):
-  """Turns WAV audio into mouth shapes ('closed', 'speak', 'open', 'o') per step."""
+def analyze_lip_sync(wav_data, step_ms=75):
+  """Turns WAV audio into smoothed mouth shapes ('closed', 'speak', 'open', 'o')."""
   with wave.open(io.BytesIO(wav_data), "rb") as wav_file:
     sample_rate = wav_file.getframerate()
     raw = wav_file.readframes(wav_file.getnframes())
@@ -56,7 +56,7 @@ def analyze_lip_sync(wav_data, step_ms=45):
     if len(chunk) < step // 2:
       break
     rms = float(np.sqrt(np.mean(chunk**2)))
-    if rms < 0.02:
+    if rms < 0.022:
       timeline.append("closed")
       continue
     if len(chunk) < step:
@@ -71,6 +71,12 @@ def analyze_lip_sync(wav_data, step_ms=45):
       timeline.append("open")
     else:
       timeline.append("speak")
+
+  # Smooth out isolated 1-step flickers for cleaner mouth movement
+  for i in range(1, len(timeline) - 1):
+    if timeline[i - 1] == timeline[i + 1] and timeline[i] != timeline[i - 1]:
+      timeline[i] = timeline[i - 1]
+
   return timeline, step_ms
 
 

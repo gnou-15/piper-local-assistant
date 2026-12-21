@@ -11,7 +11,7 @@ CHUNK_SECONDS = 0.1
 CHUNK_SIZE = int(SAMPLE_RATE * CHUNK_SECONDS)
 
 WAKE_HINT = "Hey Piper."
-COMMAND_HINT = "Hey Piper, Skanlog, Kimberly Labao, Gmail, Messenger."
+COMMAND_HINT = "Hey Piper, Vanish, Skanlog, Digi5, Kimberly Labao, Gmail, Messenger."
 
 # Loaded lazily so Turnip Head appears on screen immediately at startup.
 # tiny.en is quick enough to listen all the time; base is used for your request.
@@ -77,7 +77,10 @@ def listen(threshold, silence_seconds, max_seconds, wait_timeout=None):
       callback=callback,
   ):
     while silent_chunks < max_silent and len(recorded) < max_chunks:
-      chunk = chunks.get()
+      try:
+        chunk = chunks.get(timeout=5.0)
+      except queue.Empty:
+        raise RuntimeError("Audio stream stalled; restarting microphone")
       volume = float(np.sqrt(np.mean(chunk**2)))
 
       if recorded:

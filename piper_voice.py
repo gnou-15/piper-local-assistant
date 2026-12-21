@@ -1,14 +1,20 @@
 """Piper: run this file. It connects the ears, brain, mouth and pet."""
 import datetime
+import logging
+import os
 import re
 import threading
 import time
 
-import brain
-import ears
-import mail_watch
-import mouth
-from pet import TurnipPet
+from core import brain, ears, mail_watch, mouth
+from core.pet import TurnipPet
+
+LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "piper_runtime.log")
+logging.basicConfig(
+    filename=LOG_PATH,
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
 
 # Saying one of these ends the conversation. Add your own here.
 GOODBYES = (
@@ -23,8 +29,8 @@ GOODBYES = (
 )
 # Saying one of these hides Turnip Head while Piper keeps listening in the background.
 HIDE_PHRASES = (
-    "be gone", "begone", "go away", "disappear", "hide",
-    "hide yourself", "vanish", "get off the screen", "leave the screen",
+    "vanish", "go away", "disappear", "hide",
+    "hide yourself", "get off the screen", "leave the screen",
 )
 # Saying one of these brings Turnip Head back onto the screen.
 SHOW_PHRASES = (
@@ -34,6 +40,7 @@ SHOW_PHRASES = (
 # Saying one of these asks Piper to check your Gmail inbox.
 EMAIL_PHRASES = (
     "check my gmail", "check gmail", "check my email", "check email",
+    "check on my email", "check on my emails", "check my emails",
     "check my inbox", "check inbox", "any new email", "any new emails",
     "new emails", "unread emails", "internship email", "internship emails",
     "internship reply", "internship response", "any reply", "did i get a reply",
@@ -130,15 +137,23 @@ def converse(pet, threshold, command):
         deadline = time.time() + QUIET_LIMIT
       elif is_email_check(command):
         print(f"You: {command}")
-        pet.set_state("thinking")
         internship_only = any(
             word in command.lower()
             for word in ("internship", "intern", "reply", "response", "application")
         )
-        summary = mail_watch.summarize_for_speech(
-            internship_only=internship_only
-        )
-        speak_text(pet, summary)
+        result = []
+
+        def fetch():
+          result.append(
+              mail_watch.summarize_for_speech(internship_only=internship_only)
+          )
+
+        worker = threading.Thread(target=fetch, daemon=True)
+        worker.start()
+        speak_text(pet, "On it, checking your Gmail now.")
+        pet.set_state("thinking")
+        worker.join()
+        speak_text(pet, result[0])
         command = ""
         deadline = time.time() + QUIET_LIMIT
       elif is_goodbye(command):
@@ -199,6 +214,7 @@ def email_watcher_loop(pet):
         speak_text(pet, notice, sync=False)
         pet.set_state("idle")
     except Exception as error:
+      logging.warning("Gmail watcher error: %s", error)
       print(f"Gmail watcher error: {error}")
 
 
@@ -241,15 +257,23 @@ def assistant_loop(pet):
       converse(pet, threshold, command)
 
     except Exception as error:
+      logging.warning("Error in loop: %s", error)
       print(f"Error in loop: {error}")
       time.sleep(1)
 
 
 def main():
-  pet = TurnipPet()
-  threading.Thread(target=assistant_loop, args=(pet,), daemon=True).start()
-  threading.Thread(target=email_watcher_loop, args=(pet,), daemon=True).start()
-  pet.root.mainloop()
+  logging.info("Piper starting up")
+  try:
+    pet = TurnipPet()
+    threading.Thread(target=assistant_loop, args=(pet,), daemon=True).start()
+    threading.Thread(target=email_watcher_loop, args=(pet,), daemon=True).start()
+    pet.root.mainloop()
+  except Exception:
+    logging.exception("Piper crashed in main()")
+    raise
+  finally:
+    logging.info("Piper exited")
 
 
 if __name__ == "__main__":

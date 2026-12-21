@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 import math
 import os
+import queue
 import random
 import time
 import tkinter as tk
@@ -10,17 +11,18 @@ import tkinter as tk
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageSequence, ImageTk
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
 GIF_PATHS = {
-    "idle": os.path.join(BASE_DIR, "turnip_idle.gif"),
-    "listening": os.path.join(BASE_DIR, "turnip_listen.gif"),
-    "thinking": os.path.join(BASE_DIR, "turnip_think.gif"),
-    "speaking": os.path.join(BASE_DIR, "turnip_speak.gif"),
-    "falling": os.path.join(BASE_DIR, "turnip_fall.gif"),
-    "poof": os.path.join(BASE_DIR, "turnip_poof.png"),
-    "yay": os.path.join(BASE_DIR, "turnip_yay.png"),
-    "mouth_open": os.path.join(BASE_DIR, "turnip_mouth_open.png"),
-    "mouth_o": os.path.join(BASE_DIR, "turnip_mouth_o.png"),
+    "idle": os.path.join(ASSETS_DIR, "animations", "turnip_idle.gif"),
+    "listening": os.path.join(ASSETS_DIR, "animations", "turnip_listen.gif"),
+    "thinking": os.path.join(ASSETS_DIR, "animations", "turnip_think.gif"),
+    "speaking": os.path.join(ASSETS_DIR, "animations", "turnip_speak.gif"),
+    "falling": os.path.join(ASSETS_DIR, "animations", "turnip_fall.gif"),
+    "poof": os.path.join(ASSETS_DIR, "expressions", "turnip_poof.png"),
+    "yay": os.path.join(ASSETS_DIR, "expressions", "turnip_yay.png"),
+    "mouth_open": os.path.join(ASSETS_DIR, "mouths", "turnip_mouth_open.png"),
+    "mouth_o": os.path.join(ASSETS_DIR, "mouths", "turnip_mouth_o.png"),
 }
 
 SPRITE_HEIGHT = 110  # Make Turnip Head bigger or smaller here
@@ -142,6 +144,7 @@ class TurnipPet:
     self.lip_step_ms = 45
     self.lip_started = 0.0
     self.celebrate_hops = 0
+    self._ui_queue = queue.Queue()
 
     self.label = tk.Label(self.root, bg=CLEAR, bd=0, cursor="hand2")
     self.label.pack(fill="both", expand=True)
@@ -162,7 +165,11 @@ class TurnipPet:
     animations = {state: read_gif(path) for state, path in GIF_PATHS.items()}
     animations = {state: frames for state, frames in animations.items() if frames}
     if not animations:
-      raise FileNotFoundError("No turnip_*.gif files found next to pet.py")
+      raise FileNotFoundError("No turnip_*.gif files found in assets/animations/")
+
+    # Trim frames 24-29 from turnip_idle.gif (those frames contain the listening pose)
+    if "idle" in animations and len(animations["idle"]) > 24:
+      animations["idle"] = animations["idle"][:24]
 
     crop = shared_crop(animations)
     scale = SPRITE_HEIGHT / (crop[3] - crop[1])
@@ -191,7 +198,71 @@ class TurnipPet:
     for state in GIF_PATHS:
       self.anims.setdefault(state, fallback)
 
+    self._build_speaking_mouth_variants(animations, crop)
     self._build_poof_animations()
+
+  def _find_head_shift(self, ref_arr, frame_arr):
+    """Finds small (dx, dy) head shift in a speak frame relative to the idle reference."""
+    # Match the upper face / eye region (y: 95..118, x: 290..356)
+    tpl = ref_arr[95:118, 290:356]
+    best_score = float("inf")
+    best_dx, best_dy = 0, 0
+    for dy in range(-8, 9, 2):
+      for dx in range(-8, 9, 2):
+        patch = frame_arr[95 + dy : 118 + dy, 290 + dx : 356 + dx]
+        score = float(np.abs(patch - tpl).mean())
+        if score < best_score:
+          best_score, best_dx, best_dy = score, dx, dy
+    # Refine +/-1 pixel around the best coarse match
+    for dy in range(best_dy - 1, best_dy + 2):
+      for dx in range(best_dx - 1, best_dx + 2):
+        patch = frame_arr[95 + dy : 118 + dy, 290 + dx : 356 + dx]
+        score = float(np.abs(patch - tpl).mean())
+        if score < best_score:
+          best_score, best_dx, best_dy = score, dx, dy
+    return best_dx, best_dy
+
+  def _build_speaking_mouth_variants(self, animations, crop):
+    """Pre-renders mouth-only overlays onto smooth turnip_speak.gif frames."""
+    self.speak_variants = {}
+    if "speaking" not in animations or "idle" not in animations:
+      return
+
+    ref_img = animations["idle"][0][0]
+    ref_arr = np.asarray(ref_img, dtype=np.int16)
+    mouth_box = (296, 118, 349, 141)
+    mw, mh = mouth_box[2] - mouth_box[0], mouth_box[3] - mouth_box[1]
+
+    # Soft oval mask so the mouth patch blends smoothly into his cream face
+    mask = Image.new("L", (mw, mh), 0)
+    ImageDraw.Draw(mask).ellipse((1, 1, mw - 2, mh - 2), fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(1.2))
+
+    sources = {"closed": ref_img}
+    if "mouth_open" in animations:
+      sources["open"] = animations["mouth_open"][0][0]
+    if "mouth_o" in animations:
+      sources["o"] = animations["mouth_o"][0][0]
+
+    patches = {k: img.crop(mouth_box) for k, img in sources.items()}
+    self.speak_variants["speak"] = self.anims["speaking"]
+
+    for shape in patches:
+      self.speak_variants[shape] = {"right": [], "left": [], "delays": []}
+
+    for frame, delay in animations["speaking"]:
+      dx, dy = self._find_head_shift(ref_arr, np.asarray(frame, dtype=np.int16))
+      paste_pos = (mouth_box[0] + dx, mouth_box[1] + dy)
+      for shape, patch in patches.items():
+        merged = frame.copy()
+        merged.paste(patch, paste_pos, mask)
+        small = merged.crop(crop).resize((self.w, self.h), Image.Resampling.LANCZOS)
+        clean = remove_background(small)
+        self.speak_variants[shape]["right"].append(ImageTk.PhotoImage(clean))
+        self.speak_variants[shape]["left"].append(
+            ImageTk.PhotoImage(ImageOps.mirror(clean))
+        )
+        self.speak_variants[shape]["delays"].append(delay)
 
   def _draw_sparkle(self, draw, cx, cy, size, fill):
     """Draws a crisp 4-point Ghibli-style star sparkle."""
@@ -363,6 +434,21 @@ class TurnipPet:
     self.dragging = False
     self.vy = 0.0
 
+  def _enqueue(self, fn):
+    """Queues UI updates safely from background threads."""
+    self._ui_queue.put(fn)
+
+  def _drain_ui_queue(self):
+    while True:
+      try:
+        fn = self._ui_queue.get_nowait()
+      except queue.Empty:
+        break
+      try:
+        fn()
+      except Exception:
+        pass
+
   def set_state(self, state):
     """Safe to call from the voice thread."""
 
@@ -380,7 +466,7 @@ class TurnipPet:
       if self.on_ground and not self.dragging:
         self._show(state)
 
-    self.root.after(0, apply)
+    self._enqueue(apply)
 
   def sync_speech(self, timeline, step_ms=45):
     """Drives mouth shapes in real time from Piper's WAV audio timeline."""
@@ -392,7 +478,7 @@ class TurnipPet:
       self.lip_step_ms = step_ms
       self.lip_started = time.monotonic()
 
-    self.root.after(0, apply)
+    self._enqueue(apply)
 
   def pose_poof(self):
     """Shows Turnip Head's cheeky hat-tip wink right before vanishing."""
@@ -410,7 +496,7 @@ class TurnipPet:
       if self.on_ground and not self.dragging:
         self._show("yay")
 
-    self.root.after(0, apply)
+    self._enqueue(apply)
 
   def hide(self):
     """Poofs Turnip Head away in a magical cloud while Piper stays running."""
@@ -430,7 +516,7 @@ class TurnipPet:
       self.poof_idx = 0
       self.poof_on_done = finish_hide
 
-    self.root.after(0, apply)
+    self._enqueue(apply)
 
   def show(self):
     """Poofs Turnip Head back right on the taskbar (no falling)."""
@@ -452,7 +538,7 @@ class TurnipPet:
       self.poof_idx = 0
       self.poof_on_done = None
 
-    self.root.after(0, apply)
+    self._enqueue(apply)
 
   def animate(self):
     if self.poof_frames is not None:
@@ -473,7 +559,7 @@ class TurnipPet:
       self.root.after(150, self.animate)
       return
 
-    # Real-time audio-driven lip-sync while speaking
+    # Smooth speaking animation with mouth-only audio lip-sync
     if (
         self.lip_timeline is not None
         and self.state == "speaking"
@@ -484,19 +570,13 @@ class TurnipPet:
       idx = int(elapsed_ms // self.lip_step_ms)
       if idx < len(self.lip_timeline):
         shape = self.lip_timeline[idx]
-        if shape == "closed":
-          frame = self.anims["idle"][self.facing][0]
-        elif shape == "o":
-          frame = self.anims["mouth_o"][self.facing][0]
-        elif shape == "open":
-          frame = self.anims["mouth_open"][self.facing][0]
-        else:
-          speak_frames = self.anims["speaking"][self.facing]
-          self.frame_idx %= len(speak_frames)
-          frame = speak_frames[self.frame_idx]
-          self.frame_idx += 1
-        self.label.config(image=frame)
-        self.root.after(self.lip_step_ms, self.animate)
+        variant = self.speak_variants.get(shape, self.anims["speaking"])
+        frames = variant[self.facing]
+        self.frame_idx %= len(frames)
+        self.label.config(image=frames[self.frame_idx])
+        delay = variant["delays"][self.frame_idx]
+        self.frame_idx += 1
+        self.root.after(delay, self.animate)
         return
       self.lip_timeline = None
 
@@ -509,8 +589,9 @@ class TurnipPet:
     self.root.after(delay, self.animate)
 
   def update_physics(self):
+    self._drain_ui_queue()
     if self.hidden or self.poof_frames is not None:
-      self.root.after(150, self.update_physics)
+      self.root.after(100, self.update_physics)
       return
     if not self.dragging:
       self._fall()

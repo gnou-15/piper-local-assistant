@@ -17,4 +17,5 @@
 ## Delegation & Verification
 
 - For multi-step tasks, outline a short numbered plan before modifying files.
+- Always end code-editing responses with a copy-pasteable `powershell` git block targeting `main`.
 - Always end your response with a one-line status check: `[Status: Ready for next step]`.

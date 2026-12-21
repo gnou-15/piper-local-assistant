@@ -6,8 +6,9 @@ import sys
 import time
 import winsound
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-LOCK_FILE = os.path.join(BASE_DIR, ".piper_attention_last_run")
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VOICE_DIR = os.path.join(ROOT_DIR, "assets", "voice")
+LOCK_FILE = os.path.join(ROOT_DIR, ".piper_attention_last_run")
 COOLDOWN_SECONDS = 5
 
 
@@ -65,8 +66,8 @@ def should_notify():
 
 
 def speak_needs_attention():
-  model_path = os.path.join(BASE_DIR, "en_GB-cori-medium.onnx")
-  output_wav = os.path.join(BASE_DIR, "piper_needs_attention.wav")
+  model_path = os.path.join(VOICE_DIR, "en_GB-cori-medium.onnx")
+  output_wav = os.path.join(VOICE_DIR, "piper_needs_attention.wav")
 
   if not os.path.exists(output_wav):
     subprocess.run(

@@ -6,8 +6,8 @@ import imaplib
 import os
 import re
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ENV_PATH = os.path.join(BASE_DIR, ".env")
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ENV_PATH = os.path.join(ROOT_DIR, ".env")
 IMAP_HOST = "imap.gmail.com"
 IMAP_PORT = 993
 
