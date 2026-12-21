@@ -10,12 +10,33 @@ SAMPLE_RATE = 16000
 CHUNK_SECONDS = 0.1
 CHUNK_SIZE = int(SAMPLE_RATE * CHUNK_SECONDS)
 
-WAKE_HINT = "Hey Piper, Wassup Piper, Piper."
-COMMAND_HINT = "Hey Piper, Wassup Piper, Skanlog, Kimberly Labao, Gmail, Messenger."
+WAKE_HINT = "Hey Piper."
+COMMAND_HINT = "Hey Piper, Skanlog, Kimberly Labao, Gmail, Messenger."
 
-# tiny.en is quick enough to listen all the time; base is used for your request
-wake_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
-command_model = WhisperModel("base", device="cpu", compute_type="int8")
+# Loaded lazily so Turnip Head appears on screen immediately at startup.
+# tiny.en is quick enough to listen all the time; base is used for your request.
+_wake_model = None
+_command_model = None
+
+
+def _get_wake_model():
+  global _wake_model
+  if _wake_model is None:
+    _wake_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
+  return _wake_model
+
+
+def _get_command_model():
+  global _command_model
+  if _command_model is None:
+    _command_model = WhisperModel("base", device="cpu", compute_type="int8")
+  return _command_model
+
+
+def warm_up():
+  """Loads both Whisper models in the background after the pet is visible."""
+  _get_wake_model()
+  _get_command_model()
 
 
 def calibrate_mic():
@@ -42,6 +63,8 @@ def listen(threshold, silence_seconds, max_seconds, wait_timeout=None):
   recorded = []
   silent_chunks = 0
   idle_chunks = 0
+  # Once you start talking, use a gentler threshold so soft words don't count as silence
+  continue_threshold = threshold * 0.7
   max_silent = round(silence_seconds / CHUNK_SECONDS)
   max_chunks = round(max_seconds / CHUNK_SECONDS)
   max_idle = round(wait_timeout / CHUNK_SECONDS) if wait_timeout else None
@@ -55,15 +78,15 @@ def listen(threshold, silence_seconds, max_seconds, wait_timeout=None):
   ):
     while silent_chunks < max_silent and len(recorded) < max_chunks:
       chunk = chunks.get()
-      loud = float(np.sqrt(np.mean(chunk**2))) > threshold
+      volume = float(np.sqrt(np.mean(chunk**2)))
 
       if recorded:
         recorded.append(chunk)
-        silent_chunks = 0 if loud else silent_chunks + 1
+        silent_chunks = 0 if volume > continue_threshold else silent_chunks + 1
         continue
 
       pre_buffer.append(chunk)
-      if loud:
+      if volume > threshold:
         recorded.extend(pre_buffer)
       elif max_idle is not None:
         idle_chunks += 1
@@ -85,8 +108,10 @@ def _transcribe(model, audio, hint, voice_filter=False):
 
 
 def hear_wake(audio):
-  return _transcribe(wake_model, audio, WAKE_HINT)
+  return _transcribe(_get_wake_model(), audio, WAKE_HINT, voice_filter=True)
 
 
 def hear_command(audio):
-  return _transcribe(command_model, audio, COMMAND_HINT, voice_filter=True)
+  return _transcribe(
+      _get_command_model(), audio, COMMAND_HINT, voice_filter=True
+  )

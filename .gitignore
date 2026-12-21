@@ -8,7 +8,11 @@ __pycache__/
 *.wav
 *.mp4
 
+# Secrets & local config
+.env
+
 # Local logs, state, and backups
 *.log
 .piper_last_run
+.piper_attention_last_run
 backup/

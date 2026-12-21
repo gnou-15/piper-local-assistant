@@ -1,13 +1,14 @@
 """Pet: the animated Turnip Head that lives on your taskbar."""
 import ctypes
 from ctypes import wintypes
+import math
 import os
 import random
 import time
 import tkinter as tk
 
 import numpy as np
-from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageSequence, ImageTk
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageSequence, ImageTk
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GIF_PATHS = {
@@ -130,6 +131,9 @@ class TurnipPet:
     self.visual_state = "falling"
     self.frame_idx = 0
     self.hidden = False
+    self.poof_frames = None
+    self.poof_idx = 0
+    self.poof_on_done = None
 
     self.label = tk.Label(self.root, bg=CLEAR, bd=0, cursor="hand2")
     self.label.pack(fill="both", expand=True)
@@ -158,11 +162,14 @@ class TurnipPet:
     self.h = SPRITE_HEIGHT
 
     self.anims = {}
+    self._idle_base_rgba = None
     for state, frames in animations.items():
       right, left, delays = [], [], []
       for frame, delay in frames:
         small = frame.crop(crop).resize((self.w, self.h), Image.Resampling.LANCZOS)
         clean = remove_background(small)
+        if state == "idle" and self._idle_base_rgba is None:
+          self._idle_base_rgba = clean
         right.append(ImageTk.PhotoImage(clean))
         left.append(ImageTk.PhotoImage(ImageOps.mirror(clean)))
         delays.append(delay)
@@ -172,6 +179,137 @@ class TurnipPet:
     fallback = next(iter(self.anims.values()))
     for state in GIF_PATHS:
       self.anims.setdefault(state, fallback)
+
+    self._build_poof_animations()
+
+  def _draw_sparkle(self, draw, cx, cy, size, fill):
+    """Draws a crisp 4-point Ghibli-style star sparkle."""
+    if size < 2:
+      return
+    inner = max(1, size * 0.28)
+    points = [
+        (cx, cy - size),
+        (cx + inner, cy - inner),
+        (cx + size, cy),
+        (cx + inner, cy + inner),
+        (cx, cy + size),
+        (cx - inner, cy + inner),
+        (cx - size, cy),
+        (cx - inner, cy - inner),
+    ]
+    draw.polygon(points, fill=fill)
+
+  def _render_poof_frame(self, progress, sprite_rgba=None):
+    """Renders one cel-shaded Ghibli magic cloud poof frame (progress 0.0 -> 1.0)."""
+    img = (
+        sprite_rgba.copy()
+        if sprite_rgba is not None
+        else Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
+    )
+    draw = ImageDraw.Draw(img)
+    cx, cy = self.w * 0.5, self.h * 0.55
+    base_r = min(self.w, self.h) * 0.34
+
+    # Puff lobes: (angle_deg, distance_factor, size_factor, drift_up)
+    lobes = [
+        (0, 0.0, 1.15, 0.2),
+        (25, 0.52, 0.78, 0.45),
+        (80, 0.58, 0.72, 0.65),
+        (145, 0.55, 0.80, 0.55),
+        (205, 0.52, 0.74, 0.35),
+        (265, 0.48, 0.70, 0.25),
+        (325, 0.50, 0.76, 0.40),
+    ]
+
+    # Grow fast to peak at t=0.35, then separate and shrink into wisps
+    if progress < 0.35:
+      scale = 0.25 + 0.95 * math.sin((progress / 0.35) * (math.pi / 2))
+      spread_f = 0.25 + 0.75 * (progress / 0.35)
+    else:
+      fade = (progress - 0.35) / 0.65
+      scale = max(0.0, 1.2 * (1.0 - fade) ** 1.15)
+      spread_f = 1.0 + 0.55 * fade
+
+    rise = progress * self.h * 0.16
+
+    # 1. Soft ink outline + lavender-grey shadow underside (Ghibli cel-shading)
+    if scale > 0.08:
+      for angle_deg, dist_f, size_f, drift_f in lobes:
+        rad = math.radians(angle_deg)
+        px = cx + math.cos(rad) * base_r * dist_f * spread_f
+        py = cy + math.sin(rad) * base_r * dist_f * spread_f - rise * drift_f
+        r = base_r * size_f * scale
+        if r < 2:
+          continue
+        # Outline
+        draw.ellipse(
+            (px - r - 1.5, py - r - 1.5, px + r + 1.5, py + r + 1.5),
+            fill=(123, 116, 140, 255),
+        )
+      for angle_deg, dist_f, size_f, drift_f in lobes:
+        rad = math.radians(angle_deg)
+        px = cx + math.cos(rad) * base_r * dist_f * spread_f
+        py = cy + math.sin(rad) * base_r * dist_f * spread_f - rise * drift_f
+        r = base_r * size_f * scale
+        if r < 2:
+          continue
+        # Soft lavender shadow base
+        draw.ellipse((px - r, py - r, px + r, py + r), fill=(214, 210, 232, 255))
+      for angle_deg, dist_f, size_f, drift_f in lobes:
+        rad = math.radians(angle_deg)
+        px = cx + math.cos(rad) * base_r * dist_f * spread_f
+        py = cy + math.sin(rad) * base_r * dist_f * spread_f - rise * drift_f
+        r = base_r * size_f * scale
+        if r < 2:
+          continue
+        # Warm ivory/cream highlight shifted slightly up-left
+        hr = r * 0.86
+        draw.ellipse(
+            (px - hr - r * 0.08, py - hr - r * 0.14, px + hr - r * 0.08, py + hr - r * 0.14),
+            fill=(255, 253, 244, 255),
+        )
+
+    # 2. Golden magic sparkles radiating outward
+    sparkles = [
+        (35, 0.95, 0.15, 0.85),
+        (120, 1.05, 0.22, 0.92),
+        (210, 0.90, 0.10, 0.80),
+        (295, 1.00, 0.25, 0.95),
+        (70, 0.78, 0.30, 1.00),
+    ]
+    for angle_deg, dist_f, start_t, end_t in sparkles:
+      if start_t <= progress <= end_t:
+        local = (progress - start_t) / (end_t - start_t)
+        rad = math.radians(angle_deg)
+        sx = cx + math.cos(rad) * base_r * dist_f * (0.55 + 0.75 * local)
+        sy = cy + math.sin(rad) * base_r * dist_f * (0.55 + 0.75 * local) - rise * 0.7
+        star_r = 7.5 * math.sin(local * math.pi)
+        color = (255, 232, 130, 255) if local < 0.6 else (255, 248, 200, 255)
+        self._draw_sparkle(draw, sx, sy, star_r, color)
+
+    return ImageTk.PhotoImage(img)
+
+  def _build_poof_animations(self):
+    """Pre-renders disappear and appear cloud poof animations for both facings."""
+    total = 13
+    base_right = self._idle_base_rgba
+    base_left = ImageOps.mirror(base_right) if base_right is not None else None
+    self.poof_hide = {"right": [], "left": []}
+    self.poof_show = {"right": [], "left": []}
+
+    for i in range(total):
+      t = i / (total - 1)
+      # Disappear: Turnip Head is visible briefly as the cloud swells, then gone
+      hide_r = base_right if i < 4 else None
+      hide_l = base_left if i < 4 else None
+      self.poof_hide["right"].append(self._render_poof_frame(t, hide_r))
+      self.poof_hide["left"].append(self._render_poof_frame(t, hide_l))
+
+      # Appear: Cloud pops open first, then clears away to reveal Turnip Head
+      show_r = base_right if i >= 4 else None
+      show_l = base_left if i >= 4 else None
+      self.poof_show["right"].append(self._render_poof_frame(t, show_r))
+      self.poof_show["left"].append(self._render_poof_frame(t, show_l))
 
   def _taskbar_floor_y(self):
     """The Y position where he stands right on top of the Windows taskbar."""
@@ -228,36 +366,62 @@ class TurnipPet:
     self.root.after(0, apply)
 
   def hide(self):
-    """Hides the pet window while keeping Piper running in the background."""
+    """Poofs Turnip Head away in a magical cloud while Piper stays running."""
 
     def apply():
-      self.hidden = True
+      if self.hidden or self.poof_frames is not None:
+        return
       self.dragging = False
       self.hops_remaining = 0
       self.vx = self.vy = 0.0
-      self.root.withdraw()
+
+      def finish_hide():
+        self.hidden = True
+        self.root.withdraw()
+
+      self.poof_frames = self.poof_hide[self.facing]
+      self.poof_idx = 0
+      self.poof_on_done = finish_hide
 
     self.root.after(0, apply)
 
-  def show(self, drop_in=True):
-    """Brings the pet window back onto the screen."""
+  def show(self):
+    """Poofs Turnip Head back right on the taskbar (no falling)."""
 
     def apply():
-      if not self.hidden:
+      if not self.hidden and self.poof_frames is None:
         return
       self.hidden = False
-      if drop_in:
-        self.y = float(-self.h)
-        self.vx = self.vy = 0.0
-        self.on_ground = False
-        self._show("falling")
+      self.dragging = False
+      self.hops_remaining = 0
+      self.vx = self.vy = 0.0
+      self.y = float(self.floor_y)
+      self.on_ground = True
+      self._show(self.state)
       self.root.geometry(f"{self.w}x{self.h}+{int(self.x)}+{int(self.y)}")
       self.root.deiconify()
       self.root.attributes("-topmost", True)
+      self.poof_frames = self.poof_show[self.facing]
+      self.poof_idx = 0
+      self.poof_on_done = None
 
     self.root.after(0, apply)
 
   def animate(self):
+    if self.poof_frames is not None:
+      if self.poof_idx < len(self.poof_frames):
+        self.label.config(image=self.poof_frames[self.poof_idx])
+        self.poof_idx += 1
+        self.root.after(45, self.animate)
+        return
+      callback = self.poof_on_done
+      self.poof_frames = None
+      self.poof_on_done = None
+      if callback:
+        callback()
+        self.root.after(150, self.animate)
+        return
+
     if self.hidden:
       self.root.after(150, self.animate)
       return
@@ -270,7 +434,7 @@ class TurnipPet:
     self.root.after(delay, self.animate)
 
   def update_physics(self):
-    if self.hidden:
+    if self.hidden or self.poof_frames is not None:
       self.root.after(150, self.update_physics)
       return
     if not self.dragging:

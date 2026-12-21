@@ -6,12 +6,18 @@ import time
 
 import brain
 import ears
+import mail_watch
 import mouth
 from pet import TurnipPet
 
 # Saying one of these ends the conversation. Add your own here.
 GOODBYES = (
     "no more concerns", "no concerns", "no other concerns", "nothing else",
+    "nothing anymore", "nothing", "dont need nothing", "dont need anything",
+    "do not need anything", "do not need nothing", "dont need you",
+    "no more questions", "no questions", "no request", "no requests",
+    "never mind", "nevermind", "all good", "were good", "go idle",
+    "go to sleep", "go back to sleep", "stop listening", "stand by",
     "thats all", "that is all", "thats it", "im good", "im done",
     "no thanks", "no thank you", "goodbye", "good bye", "bye",
 )
@@ -25,23 +31,32 @@ SHOW_PHRASES = (
     "come back", "show yourself", "reappear", "come out",
     "appear", "unhide",
 )
+# Saying one of these asks Piper to check your Gmail inbox.
+EMAIL_PHRASES = (
+    "check my gmail", "check gmail", "check my email", "check email",
+    "check my inbox", "check inbox", "any new email", "any new emails",
+    "new emails", "unread emails", "internship email", "internship emails",
+    "internship reply", "internship response", "any reply", "did i get a reply",
+)
+EMAIL_POLL_SECONDS = 60  # Auto-check Gmail for internship replies every 1 min
 QUIET_LIMIT = 120  # Seconds of silence before she stops listening on her own
+speech_lock = threading.Lock()
+seen_email_uids = set()
+startup_mail_ready = threading.Event()
 
 
-def startup_greeting():
+def time_greeting():
   hour = datetime.datetime.now().hour
   if hour < 12:
-    return "Good morning, Daniel! I'm up and ready whenever you need me."
+    return "Good morning, Daniel!"
   if hour < 18:
-    return "Good afternoon, Daniel! I'm here and ready to help."
-  return "Good evening, Daniel! I'm awake and ready whenever you call."
+    return "Good afternoon, Daniel!"
+  return "Good evening, Daniel!"
 
 
 def extract_after_wake(text):
-  """Returns (was Piper called?, anything said after her name)."""
-  match = re.search(
-      r"\b(?:hey|wassup|what'?s up)?\s*piper\b[,.!?\s]*", text, re.IGNORECASE
-  )
+  """Returns (was 'Hey Piper' said?, anything said after her name)."""
+  match = re.search(r"\bhey[,\s]+piper\b[,.!?\s]*", text, re.IGNORECASE)
   if not match:
     return False, ""
   return True, text[match.end() :].strip()
@@ -50,10 +65,10 @@ def extract_after_wake(text):
 QUESTION_STARTERS = ("how", "what", "why", "when", "where", "who")
 
 
-def matches_phrase(text, phrases, ignore_questions=False):
+def matches_phrase(text, phrases, ignore_questions=False, max_words=6):
   """True for a short command containing one of the given phrases."""
   words = re.sub(r"[^a-z ]", "", text.lower()).split()
-  if not words or len(words) > 6:
+  if not words or len(words) > max_words:
     return False
   if ignore_questions and words[0] in QUESTION_STARTERS:
     return False
@@ -63,7 +78,7 @@ def matches_phrase(text, phrases, ignore_questions=False):
 
 def is_goodbye(text):
   """True for a short sign-off, not a longer question containing those words."""
-  return matches_phrase(text, GOODBYES)
+  return matches_phrase(text, GOODBYES, ignore_questions=True, max_words=10)
 
 
 def is_hide(text):
@@ -76,6 +91,18 @@ def is_show(text):
   return matches_phrase(text, SHOW_PHRASES, ignore_questions=True)
 
 
+def is_email_check(text):
+  """True when asking Piper to check Gmail or internship replies."""
+  return matches_phrase(text, EMAIL_PHRASES, max_words=12)
+
+
+def speak_text(pet, text):
+  """Speaks one line safely without overlapping background alerts."""
+  with speech_lock:
+    pet.set_state("speaking")
+    mouth.play(mouth.synthesize(text))
+
+
 def converse(pet, threshold, command):
   """Keeps the chat going, without the wake word, until you sign off."""
   deadline = time.time() + QUIET_LIMIT
@@ -83,23 +110,31 @@ def converse(pet, threshold, command):
     if command:
       if is_hide(command):
         print(f"You: {command}")
-        pet.set_state("speaking")
-        mouth.play(
-            mouth.synthesize("Poof! I'll stay in the background if you need me.")
-        )
+        speak_text(pet, "Poof! I'll stay in the background if you need me.")
         pet.hide()
         return
       if is_show(command):
         print(f"You: {command}")
         pet.show()
-        pet.set_state("speaking")
-        mouth.play(mouth.synthesize("I'm back! What do you need?"))
+        speak_text(pet, "I'm back! What do you need?")
+        command = ""
+        deadline = time.time() + QUIET_LIMIT
+      elif is_email_check(command):
+        print(f"You: {command}")
+        pet.set_state("thinking")
+        internship_only = any(
+            word in command.lower()
+            for word in ("internship", "intern", "reply", "response", "application")
+        )
+        summary = mail_watch.summarize_for_speech(
+            internship_only=internship_only
+        )
+        speak_text(pet, summary)
         command = ""
         deadline = time.time() + QUIET_LIMIT
       elif is_goodbye(command):
         print(f"You: {command}")
-        pet.set_state("speaking")
-        mouth.play(mouth.synthesize("Alright, call me if you need me."))
+        speak_text(pet, "Alright, call me if you need me.")
         return
       else:
         answer(pet, command)
@@ -110,7 +145,7 @@ def converse(pet, threshold, command):
       return
     pet.set_state("listening")
     audio = ears.listen(
-        threshold, silence_seconds=0.8, max_seconds=15.0, wait_timeout=time_left
+        threshold, silence_seconds=2.2, max_seconds=60.0, wait_timeout=time_left
     )
     if audio is None:
       return
@@ -127,19 +162,49 @@ def answer(pet, command):
     pet.set_state("speaking")
 
   print(f"You: {command}")
-  mouth.speak_sentences(brain.reply_sentences(command), on_first_sound=first_sound)
+  with speech_lock:
+    mouth.speak_sentences(
+        brain.reply_sentences(command), on_first_sound=first_sound
+    )
+
+
+def email_watcher_loop(pet):
+  """Quietly checks Gmail every minute for new internship-related emails."""
+  startup_mail_ready.wait()
+  if not seen_email_uids:
+    seen_email_uids.update(mail_watch.snapshot_unread_uids())
+  while True:
+    time.sleep(EMAIL_POLL_SECONDS)
+    try:
+      new_emails = mail_watch.check_new_priority_emails(seen_email_uids)
+      for item in new_emails:
+        notice = (
+            f"Hey Daniel! {item['sender']} finally reached out! Yay! "
+            "Check your email!"
+        )
+        print(f"Gmail alert: {notice} (Subject: {item['subject']})")
+        speak_text(pet, notice)
+        pet.set_state("idle")
+    except Exception as error:
+      print(f"Gmail watcher error: {error}")
 
 
 def assistant_loop(pet):
+  # Warm up Ollama and Whisper in the background so Turnip Head appears right away
+  threading.Thread(target=brain.warm_up, daemon=True).start()
+  ears.warm_up()
   wassup = mouth.synthesize("Wassup?")
   threshold = ears.calibrate_mic()
-  pet.set_state("speaking")
-  mouth.play(mouth.synthesize(startup_greeting()))
+  briefing, initial_uids = mail_watch.startup_briefing(time_greeting())
+  seen_email_uids.update(initial_uids)
+  startup_mail_ready.set()
+  print(f"Piper: {briefing}")
+  speak_text(pet, briefing)
 
   while True:
     try:
       pet.set_state("idle")
-      audio = ears.listen(threshold, silence_seconds=0.6, max_seconds=10.0)
+      audio = ears.listen(threshold, silence_seconds=1.4, max_seconds=30.0)
       called, command = extract_after_wake(ears.hear_wake(audio))
       if not called:
         continue
@@ -148,11 +213,17 @@ def assistant_loop(pet):
       threading.Thread(target=brain.warm_up, daemon=True).start()
 
       short_command = len(command.split()) < 2
-      is_control = is_hide(command) or is_show(command) or is_goodbye(command)
+      is_control = (
+          is_hide(command)
+          or is_show(command)
+          or is_goodbye(command)
+          or is_email_check(command)
+      )
       if short_command and not is_control:  # Only her name was said
         command = ""
         pet.set_state("listening")
-        mouth.play(wassup)
+        with speech_lock:
+          mouth.play(wassup)
 
       converse(pet, threshold, command)
 
@@ -162,9 +233,9 @@ def assistant_loop(pet):
 
 
 def main():
-  brain.warm_up()
   pet = TurnipPet()
   threading.Thread(target=assistant_loop, args=(pet,), daemon=True).start()
+  threading.Thread(target=email_watcher_loop, args=(pet,), daemon=True).start()
   pet.root.mainloop()
 
 

@@ -1,4 +1,5 @@
 """Brain: talks to the local Qwen model and hands back one sentence at a time."""
+import datetime
 import json
 import re
 import urllib.request
@@ -44,10 +45,30 @@ def warm_up():
     print(f"Could not reach Ollama: {error}")
 
 
+def _system_prompt():
+  """Builds the system prompt with your PC's live date, time, and 7-day calendar."""
+  now = datetime.datetime.now()
+  today = now.strftime("%A, %B %d, %Y")
+  current_time = now.strftime("%I:%M %p").lstrip("0")
+  upcoming = ", ".join(
+      (now + datetime.timedelta(days=i)).strftime("%a %b %d")
+      for i in range(1, 8)
+  )
+  return (
+      f"{SYSTEM_PROMPT}\n"
+      f"Current local date and time on Daniel's PC: {today} at {current_time}.\n"
+      f"Next 7 days: {upcoming}."
+  )
+
+
 def reply_sentences(user_text):
   """Yields the reply sentence by sentence while the model is still writing."""
   question = {"role": "user", "content": user_text}
-  messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history, question]
+  messages = [
+      {"role": "system", "content": _system_prompt()},
+      *history,
+      question,
+  ]
   full_reply, pending = "", ""
 
   with _post(messages, stream=True) as response:
