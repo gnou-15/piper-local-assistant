@@ -96,11 +96,18 @@ def is_email_check(text):
   return matches_phrase(text, EMAIL_PHRASES, max_words=12)
 
 
-def speak_text(pet, text):
-  """Speaks one line safely without overlapping background alerts."""
+def speak_text(pet, text, sync=True):
+  """Speaks one line safely with optional real-time lip-sync."""
+  wav = mouth.synthesize(text)
+  on_play = (
+      (lambda data: pet.sync_speech(*mouth.analyze_lip_sync(data)))
+      if sync
+      else None
+  )
   with speech_lock:
-    pet.set_state("speaking")
-    mouth.play(mouth.synthesize(text))
+    if sync:
+      pet.set_state("speaking")
+    mouth.play(wav, on_play=on_play)
 
 
 def converse(pet, threshold, command):
@@ -110,8 +117,10 @@ def converse(pet, threshold, command):
     if command:
       if is_hide(command):
         print(f"You: {command}")
-        speak_text(pet, "Poof! I'll stay in the background if you need me.")
+        pet.pose_poof()
+        speak_text(pet, "Poof!", sync=False)
         pet.hide()
+        speak_text(pet, "I'll stay in the background if you need me.", sync=False)
         return
       if is_show(command):
         print(f"You: {command}")
@@ -162,9 +171,12 @@ def answer(pet, command):
     pet.set_state("speaking")
 
   print(f"You: {command}")
+  on_play = lambda data: pet.sync_speech(*mouth.analyze_lip_sync(data))
   with speech_lock:
     mouth.speak_sentences(
-        brain.reply_sentences(command), on_first_sound=first_sound
+        brain.reply_sentences(command),
+        on_first_sound=first_sound,
+        on_play=on_play,
     )
 
 
@@ -183,7 +195,8 @@ def email_watcher_loop(pet):
             "Check your email!"
         )
         print(f"Gmail alert: {notice} (Subject: {item['subject']})")
-        speak_text(pet, notice)
+        pet.celebrate(hops=3)
+        speak_text(pet, notice, sync=False)
         pet.set_state("idle")
     except Exception as error:
       print(f"Gmail watcher error: {error}")

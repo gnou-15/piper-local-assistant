@@ -17,6 +17,10 @@ GIF_PATHS = {
     "thinking": os.path.join(BASE_DIR, "turnip_think.gif"),
     "speaking": os.path.join(BASE_DIR, "turnip_speak.gif"),
     "falling": os.path.join(BASE_DIR, "turnip_fall.gif"),
+    "poof": os.path.join(BASE_DIR, "turnip_poof.png"),
+    "yay": os.path.join(BASE_DIR, "turnip_yay.png"),
+    "mouth_open": os.path.join(BASE_DIR, "turnip_mouth_open.png"),
+    "mouth_o": os.path.join(BASE_DIR, "turnip_mouth_o.png"),
 }
 
 SPRITE_HEIGHT = 110  # Make Turnip Head bigger or smaller here
@@ -126,7 +130,7 @@ class TurnipPet:
     self.hops_remaining = 0
     self.next_action_time = time.time() + 3.0
 
-    # Assistant state ("idle", "listening", "thinking", "speaking")
+    # Assistant state ("idle", "listening", "thinking", "speaking", "yay", "poof")
     self.state = "idle"
     self.visual_state = "falling"
     self.frame_idx = 0
@@ -134,6 +138,10 @@ class TurnipPet:
     self.poof_frames = None
     self.poof_idx = 0
     self.poof_on_done = None
+    self.lip_timeline = None
+    self.lip_step_ms = 45
+    self.lip_started = 0.0
+    self.celebrate_hops = 0
 
     self.label = tk.Label(self.root, bg=CLEAR, bd=0, cursor="hand2")
     self.label.pack(fill="both", expand=True)
@@ -163,6 +171,7 @@ class TurnipPet:
 
     self.anims = {}
     self._idle_base_rgba = None
+    self._poof_base_rgba = None
     for state, frames in animations.items():
       right, left, delays = [], [], []
       for frame, delay in frames:
@@ -170,6 +179,8 @@ class TurnipPet:
         clean = remove_background(small)
         if state == "idle" and self._idle_base_rgba is None:
           self._idle_base_rgba = clean
+        if state == "poof" and self._poof_base_rgba is None:
+          self._poof_base_rgba = clean
         right.append(ImageTk.PhotoImage(clean))
         left.append(ImageTk.PhotoImage(ImageOps.mirror(clean)))
         delays.append(delay)
@@ -294,14 +305,16 @@ class TurnipPet:
     total = 13
     base_right = self._idle_base_rgba
     base_left = ImageOps.mirror(base_right) if base_right is not None else None
+    poof_right = self._poof_base_rgba or base_right
+    poof_left = ImageOps.mirror(poof_right) if poof_right is not None else None
     self.poof_hide = {"right": [], "left": []}
     self.poof_show = {"right": [], "left": []}
 
     for i in range(total):
       t = i / (total - 1)
-      # Disappear: Turnip Head is visible briefly as the cloud swells, then gone
-      hide_r = base_right if i < 4 else None
-      hide_l = base_left if i < 4 else None
+      # Disappear: Turnip Head tips his hat & winks as the cloud swells, then gone
+      hide_r = poof_right if i < 4 else None
+      hide_l = poof_left if i < 4 else None
       self.poof_hide["right"].append(self._render_poof_frame(t, hide_r))
       self.poof_hide["left"].append(self._render_poof_frame(t, hide_l))
 
@@ -355,6 +368,10 @@ class TurnipPet:
 
     def apply():
       self.state = state
+      if state != "speaking":
+        self.lip_timeline = None
+      if state != "yay":
+        self.celebrate_hops = 0
       if state != "idle":
         self.hops_remaining = 0
         self.vx = 0.0
@@ -362,6 +379,36 @@ class TurnipPet:
         self.next_action_time = time.time() + random.uniform(3.0, 6.0)
       if self.on_ground and not self.dragging:
         self._show(state)
+
+    self.root.after(0, apply)
+
+  def sync_speech(self, timeline, step_ms=45):
+    """Drives mouth shapes in real time from Piper's WAV audio timeline."""
+
+    def apply():
+      if not timeline:
+        return
+      self.lip_timeline = timeline
+      self.lip_step_ms = step_ms
+      self.lip_started = time.monotonic()
+
+    self.root.after(0, apply)
+
+  def pose_poof(self):
+    """Shows Turnip Head's cheeky hat-tip wink right before vanishing."""
+    self.set_state("poof")
+
+  def celebrate(self, hops=3):
+    """Shows Turnip Head's cheering 'Yay!' pose with joyful hops."""
+
+    def apply():
+      self.state = "yay"
+      self.lip_timeline = None
+      self.hops_remaining = 0
+      self.vx = 0.0
+      self.celebrate_hops = hops
+      if self.on_ground and not self.dragging:
+        self._show("yay")
 
     self.root.after(0, apply)
 
@@ -425,6 +472,34 @@ class TurnipPet:
     if self.hidden:
       self.root.after(150, self.animate)
       return
+
+    # Real-time audio-driven lip-sync while speaking
+    if (
+        self.lip_timeline is not None
+        and self.state == "speaking"
+        and self.on_ground
+        and not self.dragging
+    ):
+      elapsed_ms = (time.monotonic() - self.lip_started) * 1000.0
+      idx = int(elapsed_ms // self.lip_step_ms)
+      if idx < len(self.lip_timeline):
+        shape = self.lip_timeline[idx]
+        if shape == "closed":
+          frame = self.anims["idle"][self.facing][0]
+        elif shape == "o":
+          frame = self.anims["mouth_o"][self.facing][0]
+        elif shape == "open":
+          frame = self.anims["mouth_open"][self.facing][0]
+        else:
+          speak_frames = self.anims["speaking"][self.facing]
+          self.frame_idx %= len(speak_frames)
+          frame = speak_frames[self.frame_idx]
+          self.frame_idx += 1
+        self.label.config(image=frame)
+        self.root.after(self.lip_step_ms, self.animate)
+        return
+      self.lip_timeline = None
+
     animation = self.anims[self.visual_state]
     frames = animation[self.facing]
     self.frame_idx %= len(frames)
@@ -440,7 +515,13 @@ class TurnipPet:
     if not self.dragging:
       self._fall()
       self._stay_on_screen()
-      if self.on_ground and self.state == "idle":
+      if self.on_ground and self.celebrate_hops > 0:
+        self.celebrate_hops -= 1
+        self.vy = -9.5
+        self.vx = 0.0
+        self.on_ground = False
+        self._show("yay")
+      elif self.on_ground and self.state == "idle":
         self._wander()
       self.root.geometry(f"+{int(self.x)}+{int(self.y)}")
     self.root.after(20, self.update_physics)  # 50 times a second
