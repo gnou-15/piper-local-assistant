@@ -1,0 +1,14 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Large voice models & generated audio/video
+*.onnx
+*.onnx.json
+*.wav
+*.mp4
+
+# Local logs, state, and backups
+*.log
+.piper_last_run
+backup/
