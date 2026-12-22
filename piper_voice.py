@@ -6,7 +6,7 @@ import re
 import threading
 import time
 
-from core import brain, ears, mail_watch, mouth
+from core import ears, mail_watch, mouth
 from core.pet import TurnipPet
 
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "piper_runtime.log")
@@ -178,21 +178,22 @@ def converse(pet, threshold, command):
 
 
 def answer(pet, command):
-  pet.set_state("thinking")
-  started = time.time()
-
-  def first_sound():
-    print(f"Started speaking after {time.time() - started:.1f}s")
-    pet.set_state("speaking")
-
+  """Handles instant built-in replies without loading a local LLM (0 GB VRAM)."""
   print(f"You: {command}")
-  on_play = lambda data: pet.sync_speech(*mouth.analyze_lip_sync(data))
-  with speech_lock:
-    mouth.speak_sentences(
-        brain.reply_sentences(command),
-        on_first_sound=first_sound,
-        on_play=on_play,
+  lower = command.lower()
+  now = datetime.datetime.now()
+
+  if any(w in lower for w in ("what time", "current time", "the time")):
+    reply = f"It's {now.strftime('%I:%M %p').lstrip('0')}."
+  elif any(w in lower for w in ("what date", "the date", "what day", "today")):
+    reply = f"Today is {now.strftime('%A, %B %d, %Y')}."
+  else:
+    reply = (
+        "Local AI chat is off to save GPU memory. I can check your Gmail, "
+        "tell you the date or time, or vanish."
     )
+
+  speak_text(pet, reply)
 
 
 def email_watcher_loop(pet):
@@ -219,8 +220,7 @@ def email_watcher_loop(pet):
 
 
 def assistant_loop(pet):
-  # Warm up Ollama and Whisper in the background so Turnip Head appears right away
-  threading.Thread(target=brain.warm_up, daemon=True).start()
+  # Warm up Whisper on CPU in the background so Turnip Head appears right away
   ears.warm_up()
   wassup = mouth.synthesize("Wassup?")
   threshold = ears.calibrate_mic()
@@ -237,9 +237,6 @@ def assistant_loop(pet):
       called, command = extract_after_wake(ears.hear_wake(audio))
       if not called:
         continue
-
-      # Reload the model in the background if it was unloaded while idle
-      threading.Thread(target=brain.warm_up, daemon=True).start()
 
       short_command = len(command.split()) < 2
       is_control = (
