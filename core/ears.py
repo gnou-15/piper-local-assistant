@@ -11,7 +11,7 @@ CHUNK_SECONDS = 0.1
 CHUNK_SIZE = int(SAMPLE_RATE * CHUNK_SECONDS)
 
 WAKE_HINT = "Hey Piper."
-COMMAND_HINT = "Hey Piper, Vanish, Skanlog, Digi5, Kimberly Labao, Gmail, Messenger."
+COMMAND_HINT = "Hey Piper, Vanish, Come back, Gmail, Inbox, Internship."
 
 # Loaded lazily so Turnip Head appears on screen immediately at startup.
 # tiny.en is quick enough to listen all the time; base is used for your request.

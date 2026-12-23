@@ -11,15 +11,15 @@ ENV_PATH = os.path.join(ROOT_DIR, ".env")
 IMAP_HOST = "imap.gmail.com"
 IMAP_PORT = 993
 
-# Background alerts trigger when a brand-new unread email matches any whole word here.
-WATCH_KEYWORDS = (
+# Default keywords; add personal/company keywords via WATCH_KEYWORDS in .env
+DEFAULT_WATCH_KEYWORDS = (
     "internship", "intern", "interview", "application",
-    "offer", "hiring", "hr", "skanlog", "kimberly", "digi5", "digi 5",
+    "offer", "hiring", "hr",
 )
 
 
-def _load_credentials():
-  """Reads GMAIL_ADDRESS and GMAIL_APP_PASSWORD from .env."""
+def _read_env():
+  """Reads key=value pairs from the local .env file."""
   values = {}
   if os.path.exists(ENV_PATH):
     with open(ENV_PATH, "r", encoding="utf-8") as f:
@@ -29,7 +29,22 @@ def _load_credentials():
           continue
         key, value = line.split("=", 1)
         values[key.strip()] = value.strip().strip('"').strip("'")
+  return values
 
+
+def _load_watch_keywords():
+  """Combines default keywords with any custom WATCH_KEYWORDS from .env."""
+  raw = _read_env().get("WATCH_KEYWORDS", "")
+  extra = [kw.strip().lower() for kw in raw.split(",") if kw.strip()]
+  return tuple(dict.fromkeys([*DEFAULT_WATCH_KEYWORDS, *extra]))
+
+
+WATCH_KEYWORDS = _load_watch_keywords()
+
+
+def _load_credentials():
+  """Reads GMAIL_ADDRESS and GMAIL_APP_PASSWORD from .env."""
+  values = _read_env()
   address = values.get("GMAIL_ADDRESS", "")
   password = values.get("GMAIL_APP_PASSWORD", "").replace(" ", "")
   if not address or not password:
