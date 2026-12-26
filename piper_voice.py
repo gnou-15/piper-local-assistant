@@ -262,7 +262,18 @@ def assistant_loop(pet):
 def main():
   logging.info("Piper starting up")
   try:
-    pet = TurnipPet()
+    pet_holder = []
+
+    def on_dismiss():
+      if pet_holder:
+        threading.Thread(
+            target=speak_text,
+            args=(pet_holder[0], "I'll stay in the background.", False),
+            daemon=True,
+        ).start()
+
+    pet = TurnipPet(on_dismiss=on_dismiss)
+    pet_holder.append(pet)
     threading.Thread(target=assistant_loop, args=(pet,), daemon=True).start()
     threading.Thread(target=email_watcher_loop, args=(pet,), daemon=True).start()
     pet.root.mainloop()

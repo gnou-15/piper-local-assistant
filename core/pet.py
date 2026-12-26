@@ -110,7 +110,8 @@ def remove_background(frame):
 
 class TurnipPet:
 
-  def __init__(self):
+  def __init__(self, on_dismiss=None):
+    self.on_dismiss = on_dismiss
     self.root = tk.Tk()
     self.root.overrideredirect(True)
     self.root.attributes("-topmost", True)
@@ -129,6 +130,7 @@ class TurnipPet:
     self.on_ground = False
     self.facing = "right"
     self.dragging = False
+    self.thrown = False
     self.hops_remaining = 0
     self.next_action_time = time.time() + 3.0
 
@@ -412,6 +414,7 @@ class TurnipPet:
 
   def start_drag(self, event):
     self.dragging = True
+    self.thrown = False
     self.on_ground = False
     self.vx = self.vy = 0.0
     self.hops_remaining = 0
@@ -430,9 +433,27 @@ class TurnipPet:
       self.facing = "right" if self.vx > 0 else "left"
     self.root.geometry(f"+{int(self.x)}+{int(self.y)}")
 
+  def _dismiss_to_background(self):
+    """Poofs Turnip Head off-screen and notifies Piper to announce it."""
+    self.thrown = False
+    self.dragging = False
+    self.vx = self.vy = 0.0
+    # Keep cloud poof visible at the edge as he vanishes
+    self.x = max(0.0, min(self.x, float(self.screen_w - self.w)))
+    self.root.geometry(f"+{int(self.x)}+{int(self.y)}")
+    self.hide()
+    if self.on_dismiss:
+      self.on_dismiss()
+
   def end_drag(self, event):
     self.dragging = False
     self.vy = 0.0
+    at_left = self.x <= 8
+    at_right = self.x >= self.screen_w - self.w - 8
+    if at_left or at_right:
+      self._dismiss_to_background()
+    elif abs(self.vx) >= 5.5:
+      self.thrown = True
 
   def _enqueue(self, fn):
     """Queues UI updates safely from background threads."""
@@ -526,8 +547,10 @@ class TurnipPet:
         return
       self.hidden = False
       self.dragging = False
+      self.thrown = False
       self.hops_remaining = 0
       self.vx = self.vy = 0.0
+      self.x = max(60.0, min(self.x, float(self.screen_w - self.w - 60)))
       self.y = float(self.floor_y)
       self.on_ground = True
       self._show(self.state)
@@ -625,13 +648,20 @@ class TurnipPet:
         self.vx *= 0.6
       else:
         self.vx = self.vy = 0.0
+        self.thrown = False
         self.on_ground = True
         self._show(self.state)
 
   def _stay_on_screen(self):
     if self.x < 10:
+      if self.thrown:
+        self._dismiss_to_background()
+        return
       self.x, self.vx, self.facing = 10.0, abs(self.vx), "right"
     elif self.x > self.screen_w - self.w - 10:
+      if self.thrown:
+        self._dismiss_to_background()
+        return
       self.x = float(self.screen_w - self.w - 10)
       self.vx, self.facing = -abs(self.vx), "left"
 
